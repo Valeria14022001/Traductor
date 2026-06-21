@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+def traducir_coloquialismos(tokens, dict_coloquialismos):
+    """
+    Busca frases completas usando una ventana deslizante.
+    Misma lógica central que en inglés para mantener estandarización.
+    """
+    if not dict_coloquialismos:
+        return tokens
+
+    # Ordenar por longitud de palabras de mayor a menor
+    coloquialismos_ordenados = sorted(
+        dict_coloquialismos.keys(), 
+        key=lambda x: len(x.split()), 
+        reverse=True
+    )
+    
+    tokens_resultantes = []
+    i = 0
+    n_tokens = len(tokens)
+
+    while i < n_tokens:
+        coincidencia_encontrada = False
+        
+        if tokens[i]["es_puntuacion"]:
+            tokens_resultantes.append(tokens[i])
+            i += 1
+            continue
+
+        for coloq in coloquialismos_ordenados:
+            palabras_coloq = coloq.split()
+            longitud = len(palabras_coloq)
+            
+            if i + longitud <= n_tokens:
+                ventana_tokens = [t for t in tokens[i : i + longitud] if not t["es_puntuacion"]]
+                ventana_texto = " ".join([t["busqueda"] for t in ventana_tokens])
+                
+                if ventana_texto == coloq:
+                    tokens_resultantes.append({
+                        "original": " ".join([t["original"] for t in tokens[i : i + longitud]]),
+                        "busqueda": coloq,
+                        "es_puntuacion": False,
+                        "traduccion": dict_coloquialismos[coloq],
+                        "es_coloquialismo": True
+                    })
+                    i += longitud
+                    coincidencia_encontrada = True
+                    break
+        
+        if not coincidencia_encontrada:
+            tokens_resultantes.append(tokens[i])
+            i += 1
+            
+    return tokens_resultantes
+
+def traducir_vocabulario(tokens, dict_vocabulario):
+    """
+    Traduce las palabras individuales que sobrevivieron a la fase de coloquialismos.
+    """
+    for token in tokens:
+        if token.get("es_coloquialismo") or token.get("es_puntuacion"):
+            if token.get("es_puntuacion"):
+                token["traduccion"] = token["original"]
+            continue
+            
+        palabra_busqueda = token["busqueda"]
+        
+        if palabra_busqueda in dict_vocabulario:
+            token["traduccion"] = dict_vocabulario[palabra_busqueda]
+        else:
+            token["traduccion"] = f"*{token['original']}*"
+            
+    return tokens
+
+def aplicar_gramatica_fr(tokens):
+    """
+    Heurística específica para francés: Limpiar la negación "ne ... pas".
+    En español la negación es simple ("no"), por lo que el "pas" sobra 
+    si ya se detectó una negación en las palabras inmediatamente anteriores.
+    """
+    n_tokens = len(tokens)
+    tokens_filtrados = []
+    
+    # Bandera para saber si acabamos de ver un "ne" (traducido como "no")
+    negacion_activa = False
+    distancia_negacion = 0
+    
+    for i in range(n_tokens):
+        token_actual = tokens[i]
+        
+        # Si vemos el inicio de la negación (ne / n')
+        if token_actual["busqueda"] in ["ne", "n"]:
+            negacion_activa = True
+            distancia_negacion = 0
+            tokens_filtrados.append(token_actual)
+            continue
+            
+        # Si la negación está activa, contamos a cuántas palabras de distancia estamos
+        if negacion_activa:
+            distancia_negacion += 1
+            
+        # Si encontramos el "pas" a una distancia corta (generalmente salta 1 o 2 verbos)
+        # lo ignoramos (no lo añadimos a tokens_filtrados) y apagamos la bandera
+        if negacion_activa and token_actual["busqueda"] == "pas" and distancia_negacion <= 3:
+            negacion_activa = False
+            continue
+            
+        # Si nos alejamos demasiado sin encontrar el "pas", reseteamos la bandera
+        if distancia_negacion > 3:
+            negacion_activa = False
+            
+        tokens_filtrados.append(token_actual)
+            
+    return tokens_filtrados
+
+def motor_traduccion_frances(tokens_procesados, master_dict):
+    """
+    Orquesta el flujo de traducción exclusivo para francés.
+    """
+    dict_fr = master_dict.get("fr", {"coloquialismos": {}, "vocabulario": {}})
+    
+    # 1. Resolver coloquialismos (Ej: "Coup de foudre" -> "Amor a primera vista")
+    tokens_fase_1 = traducir_coloquialismos(tokens_procesados, dict_fr["coloquialismos"])
+    
+    # 2. Traducir vocabulario base
+    tokens_fase_2 = traducir_vocabulario(tokens_fase_1, dict_fr["vocabulario"])
+    
+    # 3. Aplicar reglas (Eliminar el "pas" redundante)
+    tokens_fase_3 = aplicar_gramatica_fr(tokens_fase_2)
+    
+    # 4. Ensamblar string
+    resultado = ""
+    for token in tokens_fase_3:
+        # Control para no dejar espacios antes de la puntuación en español
+        if token["es_puntuacion"] and token["busqueda"] in {".", ",", "!", "?", ":", ";"}:
+            resultado = resultado.rstrip() + token["traduccion"] + " "
+        else:
+            resultado += token["traduccion"] + " "
+            
+    resultado = resultado.strip()
+    if resultado:
+        # En francés, a veces se conservan minúsculas tras elisiones, aseguramos mayúscula inicial
+        resultado = resultado[0].upper() + resultado[1:]
+        
+    return resultado
+
+# =====================================================================
+# Bloque de prueba local
+# =====================================================================
+if __name__ == "__main__":
+    # Simulación de: "Je ne sais pas, mon ami. C'est un coup de foudre!"
+    # Asumiendo que el script 01 separó "C'est" en "Ce est"
+    tokens_simulados = [
+        {"original": "Je", "busqueda": "je", "es_puntuacion": False},
+        {"original": "ne", "busqueda": "ne", "es_puntuacion": False},
+        {"original": "sais", "busqueda": "sais", "es_puntuacion": False},
+        {"original": "pas", "busqueda": "pas", "es_puntuacion": False},
+        {"original": ",", "busqueda": ",", "es_puntuacion": True},
+        {"original": "mon", "busqueda": "mon", "es_puntuacion": False},
+        {"original": "ami", "busqueda": "ami", "es_puntuacion": False},
+        {"original": ".", "busqueda": ".", "es_puntuacion": True},
+        {"original": "Ce", "busqueda": "ce", "es_puntuacion": False},
+        {"original": "est", "busqueda": "est", "es_puntuacion": False},
+        {"original": "un", "busqueda": "un", "es_puntuacion": False},
+        {"original": "coup", "busqueda": "coup", "es_puntuacion": False},
+        {"original": "de", "busqueda": "de", "es_puntuacion": False},
+        {"original": "foudre", "busqueda": "foudre", "es_puntuacion": False},
+        {"original": "!", "busqueda": "!", "es_puntuacion": True}
+    ]
+    
+    diccionario_simulado = {
+        "fr": {
+            "coloquialismos": {
+                "coup de foudre": "amor a primera vista"
+            },
+            "vocabulario": {
+                "je": "yo", "ne": "no", "sais": "sé", "pas": "paso", 
+                "mon": "mi", "ami": "amigo", "ce": "eso", "est": "es", "un": "un"
+            }
+        }
+    }
+    
+    print("Iniciando motor de traducción FR -> ES...\n")
+    traduccion_final = motor_traduccion_frances(tokens_simulados, diccionario_simulado)
+    
+    print(f"Resultado final: {traduccion_final}")
+    # Salida esperada: "Yo no sé, mi amigo. Eso es un amor a primera vista!" 
+    # (Notar cómo el "pas/paso" desapareció correctamente)
